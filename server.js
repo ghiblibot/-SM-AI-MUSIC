@@ -3,10 +3,13 @@ const fs = require('node:fs');
 const path = require('node:path');
 const https = require('node:https');
 const dns = require('node:dns').promises;
+const crypto = require('node:crypto');
+const { Pool } = require('pg');
 const { URL } = require('node:url');
 
 const PORT = process.env.PORT || 3000;
-let provider = null; // Runtime-only until a durable secret store is configured.
+const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 });
+const encryptionKey = Buffer.from(process.env.ENCRYPTION_KEY || '', 'hex');
 
 function json(res, status, data) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
@@ -23,6 +26,24 @@ async function safeUrl(value) {
   const records = await dns.lookup(u.hostname, { all: true });
   if (!records.length || records.some(x => privateIp(x.address))) throw new Error('Private or local API hosts are not allowed.');
   return u;
+}
+function encryptSecret(secret) {
+  if (encryptionKey.length !== 32) throw new Error('Server encryption is not configured.');
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', encryptionKey, iv);
+  const encrypted = Buffer.concat([cipher.update(secret, 'utf8'), cipher.final()]);
+  return { encrypted: encrypted.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64') };
+}
+function decryptSecret(row) {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey, Buffer.from(row.iv, 'base64'));
+  decipher.setAuthTag(Buffer.from(row.auth_tag, 'base64'));
+  return Buffer.concat([decipher.update(Buffer.from(row.encrypted_key, 'base64')), decipher.final()]).toString('utf8');
+}
+async function getProvider() {
+  const { rows } = await pool.query('SELECT * FROM provider_config WHERE id=1');
+  if (!rows.length) return null;
+  const r = rows[0];
+  return { provider: r.provider, base_url: r.base_url, api_key: decryptSecret(r), model: r.model, auth_header: r.auth_header, generation_path: r.generation_path };
 }
 function request(url, options = {}, body) {
   return new Promise((resolve, reject) => {
@@ -56,48 +77,65 @@ function findAudio(obj, depth = 0) {
   for (const v of Object.values(obj)) { const found = findAudio(v, depth + 1); if (found) return found; }
   return null;
 }
+function authorized(req) {
+  const supplied = req.headers['x-admin-token'] || '';
+  const expected = process.env.ADMIN_TOKEN || '';
+  return !!expected && supplied.length === expected.length && crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
+}
 const app = http.createServer(async (req, res) => {
   if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {
     try { const html = fs.readFileSync(path.join(__dirname, 'index.html')); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(html); } catch { return json(res, 500, { error: 'Frontend file missing.' }); }
   }
   if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
-  if (req.method === 'GET' && req.url === '/api/providers/status') return json(res, 200, { connected: !!provider, provider: provider?.provider || null, model: provider?.model || null, persistence: 'runtime-only' });
+  if (req.method === 'GET' && req.url === '/api/providers/status') {
+    try { const p = await getProvider(); return json(res, 200, { connected: !!p, provider: p?.provider || null, model: p?.model || null, persistence: 'encrypted-postgres' }); }
+    catch { return json(res, 503, { error: 'Provider status unavailable.' }); }
+  }
   try {
     if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
     const body = await readBody(req);
     if (req.url === '/api/providers/test' || req.url === '/api/providers/connect') {
+      if (!authorized(req)) return json(res, 401, { error: 'Admin token is missing or incorrect.' });
+      if (!body.api_key || !body.base_url) return json(res, 400, { error: 'API URL and API key are required.' });
       const base = await safeUrl(body.base_url);
       const endpoint = body.generation_path || '/';
-      const testUrl = new URL(endpoint, base).toString();
-      await safeUrl(testUrl);
-      const headers = { 'accept': 'application/json', ...(body.auth_header === 'x-api-key' ? { 'x-api-key': body.api_key } : { authorization: 'Bearer ' + body.api_key }) };
-      // A lightweight GET verifies reachability/auth without starting a paid generation.
+      await safeUrl(new URL(endpoint, base).toString());
+      const headers = { accept: 'application/json', ...(body.auth_header === 'x-api-key' ? { 'x-api-key': body.api_key } : { authorization: 'Bearer ' + body.api_key }) };
       await request(base.toString(), { method: 'GET', headers });
       if (req.url.endsWith('/connect')) {
-        provider = { provider: body.provider || 'custom', base_url: base.toString(), api_key: body.api_key, model: body.model || '', auth_header: body.auth_header || 'Bearer', generation_path: endpoint };
-        return json(res, 200, { connected: true, message: 'Provider connected for this running server instance.', persistence: 'runtime-only' });
+        const secret = encryptSecret(body.api_key);
+        await pool.query(`INSERT INTO provider_config (id, provider, base_url, model, auth_header, generation_path, encrypted_key, iv, auth_tag, updated_at)
+          VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,NOW())
+          ON CONFLICT (id) DO UPDATE SET provider=EXCLUDED.provider, base_url=EXCLUDED.base_url, model=EXCLUDED.model, auth_header=EXCLUDED.auth_header, generation_path=EXCLUDED.generation_path, encrypted_key=EXCLUDED.encrypted_key, iv=EXCLUDED.iv, auth_tag=EXCLUDED.auth_tag, updated_at=NOW()`,
+          [body.provider || 'custom', base.toString(), body.model || '', body.auth_header || 'Bearer', endpoint, secret.encrypted, secret.iv, secret.tag]);
+        return json(res, 200, { connected: true, message: 'Provider connected and saved securely.' });
       }
       return json(res, 200, { ok: true, message: 'API host and authentication check passed.' });
     }
     if (req.url === '/api/generate') {
+      const provider = await getProvider();
       if (!provider) return json(res, 409, { error: 'Connect a compatible music API first.' });
       const endpoint = new URL(provider.generation_path, provider.base_url).toString();
       await safeUrl(endpoint);
-      const headers = { 'content-type': 'application/json', 'accept': 'application/json' };
+      const headers = { 'content-type': 'application/json', accept: 'application/json' };
       headers[provider.auth_header === 'x-api-key' ? 'x-api-key' : 'authorization'] = provider.auth_header === 'x-api-key' ? provider.api_key : 'Bearer ' + provider.api_key;
-      const payload = {
-        prompt: body.prompt, style: body.style, language: body.language,
-        duration_seconds: body.duration_seconds, lyrics: body.lyrics || '',
-        lyrics_mode: body.lyrics_mode || 'auto', voice: body.voice || 'Male',
-        title: body.title || 'SM AI MUSIC'
-      };
+      const payload = { prompt: body.prompt, style: body.style, language: body.language, duration_seconds: body.duration_seconds, lyrics: body.lyrics || '', lyrics_mode: body.lyrics_mode || 'auto', voice: body.voice || 'Male', title: body.title || 'SM AI MUSIC' };
       if (provider.model) payload.model = provider.model;
       const result = await request(endpoint, { method: 'POST', headers }, JSON.stringify(payload));
       const audio = findAudio(result);
-      if (!audio) return json(res, 202, { status: 'processing_or_unmapped', provider_response: result, message: 'Provider accepted the request, but its audio URL field needs mapping.' });
+      if (!audio) return json(res, 202, { status: 'processing_or_unmapped', message: 'Provider accepted the request, but its audio URL field needs a provider-specific mapping.' });
       return json(res, 200, { tracks: [{ id: result.id || result.task_id || 'generated', title: result.title || payload.title, audio_url: audio, duration_seconds: body.duration_seconds }] });
     }
     return json(res, 404, { error: 'Not found' });
   } catch (e) { return json(res, 400, { error: e.message || 'Request failed.' }); }
 });
-app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
+async function start() {
+  if (!process.env.DATABASE_URL || encryptionKey.length !== 32 || !process.env.ADMIN_TOKEN) throw new Error('Missing DATABASE_URL, ENCRYPTION_KEY or ADMIN_TOKEN.');
+  await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
+    id INTEGER PRIMARY KEY CHECK (id=1), provider TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
+    auth_header TEXT NOT NULL, generation_path TEXT NOT NULL, encrypted_key TEXT NOT NULL, iv TEXT NOT NULL,
+    auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  )`);
+  app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
+}
+start().catch(e => { console.error('Startup failed:', e.message); process.exit(1); });
