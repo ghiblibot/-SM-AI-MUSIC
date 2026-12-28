@@ -1,0 +1,8 @@
+{
+  "name": "sm-ai-music",
+  "version": "1.0.0",
+  "private": true,
+  "description": "SM AI MUSIC web app and provider adapter backend",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=20" }
+}
