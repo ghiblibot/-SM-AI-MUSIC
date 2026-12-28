@@ -36,7 +36,7 @@ jobs:
 
       - name: Prepare web app and install Capacitor
         run: |
-          npm install --no-save @capacitor/core@latest @capacitor/cli@latest @capacitor/android@latest
+          npm install --no-save @capacitor/core@latest @capacitor/cli@latest @capacitor/android@latest typescript@latest
           mkdir -p www
           cp index.html www/index.html
 
