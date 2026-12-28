@@ -9,7 +9,7 @@
 @media(max-width:760px){.app{padding:13px 12px 65px}.layout{grid-template-columns:1fr}.panel{padding:16px}.top{margin-bottom:13px}.hero{padding-top:15px}.row,.setting-grid{grid-template-columns:1fr 1fr}.topright{font-size:10px}}
 </style></head>
 <body><main class="app">
-<header class="top"><div class="brand"><div class="logo">♫</div>SM <span class="grad">AI MUSIC</span></div><div class="topright"><span><i class="status"></i><span id="connectionState">Music engine not connected</span></span></div></header>
+<header class="top"><div class="brand"><div class="logo">♫</div>SM <span class="grad">AI MUSIC</span></div><div class="topright"><span><i class="status"></i><span id="connectionState">Checking music engine…</span></span></div></header>
 <section class="hero"><div class="eyebrow">Your creative music workspace</div><h1>Make music. <span class="grad">Feel everything.</span></h1><p>Turn a story, a mood, or a few words into your next track.</p></section>
 <nav class="nav"><button class="active" data-page="create">✦ Create</button><button data-page="library">♫ My Songs</button><button data-page="connect">⌘ Connect API</button></nav>
 <section id="createPage" class="layout">
@@ -27,7 +27,7 @@
 <section id="libraryPage" class="panel hidden"><h2>My Songs</h2><p class="sub">Listen to and download your generated tracks.</p><div id="songs"><div class="empty"><div><div class="note">♫</div><strong>No songs yet</strong><p>Your created tracks will be collected here.</p></div></div></div></section>
 <section id="connectPage" class="panel hidden">
 <h2>Connect your music engine</h2><p class="sub">Connect a supported provider once. Your API key is sent to the secure backend—not saved in this browser.</p>
-<div class="info">🔐 <b>Security:</b> Never paste an API secret into a public website or GitHub. A deployed backend must securely store it as an encrypted secret. This screen needs the backend connection endpoints to be active before it can save or test credentials.</div>
+<div class="info">🔐 <b>Security:</b> Never paste an API secret into a public website or GitHub. A deployed backend must securely store it as an encrypted secret. Your backend is online. Connect a compatible provider below. The API secret stays on the server process and is never written to GitHub.</div>
 <div class="setting-grid">
 <div><label class="label" for="provider">Provider / API type</label><select id="provider"><option value="suno-compatible">Suno-compatible provider</option><option value="udio-compatible">Udio-compatible provider</option><option value="openai-compatible">OpenAI-compatible audio API</option><option value="custom">Custom REST API adapter</option></select></div>
 <div><label class="label" for="apiModel">Model name</label><input class="field" id="apiModel" placeholder="Provider model ID"></div>
@@ -37,7 +37,7 @@
 <div class="row"><div><label class="label" for="authHeader">Auth header</label><select id="authHeader"><option value="Bearer">Authorization: Bearer</option><option value="x-api-key">x-api-key</option><option value="custom">Provider-specific (custom adapter)</option></select></div><div><label class="label" for="generationPath">Generate endpoint path</label><input class="field" id="generationPath" placeholder="/v1/music/generations"></div></div>
 <label class="label" for="statusPath">Status / result endpoint path <span style="font-weight:400;color:#888">(if provider needs polling)</span></label><input class="field" id="statusPath" placeholder="/v1/tasks/{task_id}">
 <div class="row"><button class="secondary" id="testConnection">Test connection</button><button class="primary" id="saveConnection" style="margin-top:0">Connect provider</button></div>
-<p class="hint" id="connectHint">Provider APIs have different request/response formats. A matching server-side adapter is required; entering a URL alone cannot make every API compatible.</p>
+<p class="hint" id="connectHint">Use a provider API that accepts prompt, style, language, duration_seconds, lyrics, voice and title, and returns an audio_url / audioUrl / url field. Custom response mappings may be needed for other formats.</p>
 </section>
 <div class="footer">SM AI MUSIC · Independent music creation studio</div></main><div class="toast" id="toast"></div>
 <script>
@@ -53,5 +53,5 @@ $('generate').addEventListener('click',async()=>{const prompt=$('prompt').value.
 function providerPayload(){return{provider:$('provider').value,base_url:$('apiUrl').value.trim(),api_key:$('apiKey').value,model:$('apiModel').value.trim(),auth_header:$('authHeader').value,generation_path:$('generationPath').value.trim(),status_path:$('statusPath').value.trim()}}
 $('testConnection').addEventListener('click',async()=>{try{const d=await callApi('/api/providers/test',providerPayload());toast(d.message||'Provider connection test succeeded.')}catch(e){toast(e.message.includes('404')?'Connection test endpoint is not deployed yet. The backend adapter must be installed first.':e.message)}});
 $('saveConnection').addEventListener('click',async()=>{const p=providerPayload();if(!p.base_url||!p.api_key)return toast('Enter API URL and API key first.');try{const d=await callApi('/api/providers/connect',p);$('connectionState').textContent='Provider connected';$('apiKey').value='';toast(d.message||'Provider connected securely.')}catch(e){toast(e.message.includes('404')?'Secure connection endpoint is not deployed yet. Do not paste your live API key until the backend is ready.':e.message)}});
-if(location.hash==='#connect')page('connect');else if(location.hash==='#library')page('library');
+async function refreshProviderStatus(){try{const r=await fetch('/api/providers/status');const d=await r.json();$('connectionState').textContent=d.connected?'Music engine connected':'Music engine not connected';$('connectionState').previousElementSibling?.style?.setProperty('background',d.connected?'#48d597':'#f0b64c');}catch{$('connectionState').textContent='Backend unavailable';}}\nrefreshProviderStatus(); if(location.hash==='#connect')page('connect');else if(location.hash==='#library')page('library');
 </script></body></html>
