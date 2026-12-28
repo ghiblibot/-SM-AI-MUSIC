@@ -8,7 +8,7 @@ const { Pool } = require('pg');
 const { URL } = require('node:url');
 
 const PORT = process.env.PORT || 3000;
-const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 });
+const pool = process.env.DATABASE_URL ? new Pool({ connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false }, max: 3 }) : null;
 const encryptionKey = Buffer.from(process.env.ENCRYPTION_KEY || '', 'hex');
 
 function json(res, status, data) {
@@ -40,6 +40,7 @@ function decryptSecret(row) {
   return Buffer.concat([decipher.update(Buffer.from(row.encrypted_key, 'base64')), decipher.final()]).toString('utf8');
 }
 async function getProvider() {
+  if (!pool || encryptionKey.length !== 32) return null;
   const { rows } = await pool.query('SELECT * FROM provider_config WHERE id=1');
   if (!rows.length) return null;
   const r = rows[0];
@@ -88,13 +89,14 @@ const app = http.createServer(async (req, res) => {
   }
   if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
   if (req.method === 'GET' && req.url === '/api/providers/status') {
-    try { const p = await getProvider(); return json(res, 200, { connected: !!p, provider: p?.provider || null, model: p?.model || null, persistence: 'encrypted-postgres' }); }
+    try { const p = await getProvider(); return json(res, 200, { connected: !!p, configured: !!pool && encryptionKey.length === 32 && !!process.env.ADMIN_TOKEN, provider: p?.provider || null, model: p?.model || null, persistence: 'encrypted-postgres' }); }
     catch { return json(res, 503, { error: 'Provider status unavailable.' }); }
   }
   try {
     if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
     const body = await readBody(req);
     if (req.url === '/api/providers/test' || req.url === '/api/providers/connect') {
+      if (!pool || encryptionKey.length !== 32) return json(res, 503, { error: 'Secure storage is not configured yet. Complete the server environment setup first.' });
       if (!authorized(req)) return json(res, 401, { error: 'Admin token is missing or incorrect.' });
       if (!body.api_key || !body.base_url) return json(res, 400, { error: 'API URL and API key are required.' });
       const base = await safeUrl(body.base_url);
@@ -130,8 +132,7 @@ const app = http.createServer(async (req, res) => {
   } catch (e) { return json(res, 400, { error: e.message || 'Request failed.' }); }
 });
 async function start() {
-  if (!process.env.DATABASE_URL || encryptionKey.length !== 32 || !process.env.ADMIN_TOKEN) throw new Error('Missing DATABASE_URL, ENCRYPTION_KEY or ADMIN_TOKEN.');
-  await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
+  if (pool && encryptionKey.length === 32) await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
     id INTEGER PRIMARY KEY CHECK (id=1), provider TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
     auth_header TEXT NOT NULL, generation_path TEXT NOT NULL, encrypted_key TEXT NOT NULL, iv TEXT NOT NULL,
     auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
