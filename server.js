@@ -39,7 +39,14 @@ function decryptSecret(row) {
   decipher.setAuthTag(Buffer.from(row.auth_tag, 'base64'));
   return Buffer.concat([decipher.update(Buffer.from(row.encrypted_key, 'base64')), decipher.final()]).toString('utf8');
 }
-async function getVideoProvider() {\n  if (!pool || encryptionKey.length !== 32) return null;\n  const { rows } = await pool.query('SELECT * FROM video_provider_config WHERE id=1');\n  if (!rows.length) return null;\n  const r=rows[0];\n  return {base_url:r.base_url,api_key:decryptSecret(r),model:r.model,generation_path:r.generation_path,status_path:r.status_path||''};\n}\nasync function getProvider() {
+async function getVideoProvider() {
+  if (!pool || encryptionKey.length !== 32) return null;
+  const { rows } = await pool.query('SELECT * FROM video_provider_config WHERE id=1');
+  if (!rows.length) return null;
+  const r=rows[0];
+  return {base_url:r.base_url,api_key:decryptSecret(r),model:r.model,generation_path:r.generation_path,status_path:r.status_path||''};
+}
+async function getProvider() {
   if (!pool || encryptionKey.length !== 32) return null;
   const { rows } = await pool.query('SELECT * FROM provider_config WHERE id=1');
   if (!rows.length) return null;
@@ -78,7 +85,13 @@ function findAudio(obj, depth = 0) {
   for (const v of Object.values(obj)) { const found = findAudio(v, depth + 1); if (found) return found; }
   return null;
 }
-function findVideo(obj, depth = 0) {\n  if (!obj || typeof obj !== 'object' || depth > 7) return null;\n  for (const [k,v] of Object.entries(obj)) if (typeof v==='string' && /^(video_url|videoUrl|output_url|outputUrl|video|mp4_url)$/i.test(k) && /^https:\\/\\//i.test(v)) return v;\n  for (const v of Object.values(obj)) { const found=findVideo(v,depth+1); if(found) return found; }\n  return null;\n}\nfunction authorized(req) {
+function findVideo(obj, depth = 0) {
+  if (!obj || typeof obj !== 'object' || depth > 7) return null;
+  for (const [k,v] of Object.entries(obj)) if (typeof v==='string' && /^(video_url|videoUrl|output_url|outputUrl|video|mp4_url)$/i.test(k) && /^https:\\/\\//i.test(v)) return v;
+  for (const v of Object.values(obj)) { const found=findVideo(v,depth+1); if(found) return found; }
+  return null;
+}
+function authorized(req) {
   const supplied = req.headers['x-admin-token'] || '';
   const expected = process.env.ADMIN_TOKEN || '';
   return !!expected && supplied.length === expected.length && crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
@@ -88,7 +101,8 @@ const app = http.createServer(async (req, res) => {
     try { const html = fs.readFileSync(path.join(__dirname, 'index.html')); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(html); } catch { return json(res, 500, { error: 'Frontend file missing.' }); }
   }
   if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
-  if (req.method === 'GET' && req.url === '/api/video/providers/status') { try { const p=await getVideoProvider(); return json(res,200,{connected:!!p,configured:!!pool&&encryptionKey.length===32&&!!process.env.ADMIN_TOKEN}); } catch { return json(res,503,{error:'Video provider status unavailable.'}); } }\n  if (req.method === 'GET' && req.url === '/api/providers/status') {
+  if (req.method === 'GET' && req.url === '/api/video/providers/status') { try { const p=await getVideoProvider(); return json(res,200,{connected:!!p,configured:!!pool&&encryptionKey.length===32&&!!process.env.ADMIN_TOKEN}); } catch { return json(res,503,{error:'Video provider status unavailable.'}); } }
+  if (req.method === 'GET' && req.url === '/api/providers/status') {
     try { const p = await getProvider(); return json(res, 200, { connected: !!p, configured: !!pool && encryptionKey.length === 32 && !!process.env.ADMIN_TOKEN, provider: p?.provider || null, model: p?.model || null, persistence: 'encrypted-postgres' }); }
     catch { return json(res, 503, { error: 'Provider status unavailable.' }); }
   }
@@ -188,11 +202,14 @@ const app = http.createServer(async (req, res) => {
   } catch (e) { return json(res, 400, { error: e.message || 'Request failed.' }); }
 });
 async function start() {
-  if (pool && encryptionKey.length === 32) {\n    await pool.query(`CREATE TABLE IF NOT EXISTS video_provider_config (id INTEGER PRIMARY KEY CHECK (id=1), base_url TEXT NOT NULL, model TEXT NOT NULL, generation_path TEXT NOT NULL, status_path TEXT NOT NULL DEFAULT '', encrypted_key TEXT NOT NULL, iv TEXT NOT NULL, auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);\n    await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
+  if (pool && encryptionKey.length === 32) {
+    await pool.query(`CREATE TABLE IF NOT EXISTS video_provider_config (id INTEGER PRIMARY KEY CHECK (id=1), base_url TEXT NOT NULL, model TEXT NOT NULL, generation_path TEXT NOT NULL, status_path TEXT NOT NULL DEFAULT '', encrypted_key TEXT NOT NULL, iv TEXT NOT NULL, auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);
+    await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
     id INTEGER PRIMARY KEY CHECK (id=1), provider TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
     auth_header TEXT NOT NULL, generation_path TEXT NOT NULL, status_path TEXT NOT NULL DEFAULT '', encrypted_key TEXT NOT NULL, iv TEXT NOT NULL,
     auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
-  }\n  app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
+  }
+  app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
 }
 start().catch(e => { console.error('Startup failed:', e.message); process.exit(1); });
