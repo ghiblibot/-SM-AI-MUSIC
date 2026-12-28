@@ -1,28 +1,28 @@
 # SM AI MUSIC
 
-A mobile-first AI music studio starter inspired by modern text-to-song workflows.
+A mobile-first, Suno-inspired AI music studio interface.
 
-## Current status
+## Included in the frontend
 
-- Responsive dark music-studio interface
-- Song prompt, optional lyrics, style, language, vocal style, and duration controls
-- My Songs view with in-browser audio playback and download links
-- Frontend expects a backend `POST /api/generate` endpoint
+- Responsive dark music-studio design
+- Create screen with prompt, style, language, target duration, voice, and lyrics mode
+- My Songs library with in-browser playback and download links
+- Connect API screen with provider type, base URL, model, auth header, generation path, status path, connection test, and connect actions
+- Provider-neutral request/response contract documented in `API_INTEGRATION.md`
 
-## Real song generation
+## Important: generation is not live yet
 
-The repository currently contains the frontend only. Real audio generation is **not connected yet**. To enable it, deploy a secure backend that:
+The frontend is committed, but there is no deployed backend or connected music provider yet. The Connect API screen requires these secure backend routes:
 
-1. Accepts the JSON request sent by `index.html` at `POST /api/generate`.
-2. Calls a licensed music-generation provider using a server-side API key.
-3. Returns `{ "tracks": [{ "title": "Song title", "audio_url": "https://..." }] }`.
+- `POST /api/providers/test`
+- `POST /api/providers/connect`
+- `GET /api/providers/status`
+- `POST /api/generate`
 
-Do not put provider API keys in browser JavaScript or commit secrets to this repository. Provider access and usage charges may apply.
+A server-side adapter must be implemented for each provider's actual API format. A generic URL and key cannot make every unrelated API compatible. Store API secrets only in a secure server-side secret store; never in browser storage or GitHub. Provider API access and usage fees may apply.
 
-## Run locally
+See [`API_INTEGRATION.md`](./API_INTEGRATION.md) for the normalized API contract and security requirements.
 
-Serve this directory with any static web server, then connect the backend route above. Opening the HTML file directly will show the interface, but generation will report that the API is not connected.
+## Publish the frontend
 
-## Deploy
-
-Enable GitHub Pages for the repository (Settings → Pages → Deploy from a branch → `main` → `/ (root)`) to publish the frontend. A separate backend deployment is required for actual song generation.
+Enable GitHub Pages in repository Settings → Pages → Deploy from a branch → `main` → `/ (root)`. This publishes the UI only; real generation and API connection remain unavailable until the backend is deployed and configured.
