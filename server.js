@@ -34,7 +34,7 @@ function request(url, options = {}, body) {
       r.on('data', c => { raw += c; if (raw.length > 4_000_000) req.destroy(new Error('Provider response too large.')); });
       r.on('end', () => {
         let data; try { data = JSON.parse(raw); } catch { data = { raw }; }
-        if (r.statusCode < 200 || r.statusCode >= 300) return reject(new Error(data.error?.message || data.message || 'Provider returned HTTP ' + r.statusCode));
+        if ((r.statusCode < 200 || r.statusCode >= 300) && ![404, 405].includes(r.statusCode)) return reject(new Error(data.error?.message || data.message || 'Provider returned HTTP ' + r.statusCode));
         resolve(data);
       });
     });
