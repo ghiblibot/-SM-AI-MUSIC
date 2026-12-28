@@ -87,7 +87,7 @@ function findAudio(obj, depth = 0) {
 }
 function findVideo(obj, depth = 0) {
   if (!obj || typeof obj !== 'object' || depth > 7) return null;
-  for (const [k,v] of Object.entries(obj)) if (typeof v==='string' && /^(video_url|videoUrl|output_url|outputUrl|video|mp4_url)$/i.test(k) && /^https:\\/\\//i.test(v)) return v;
+  for (const [k,v] of Object.entries(obj)) if (typeof v==='string' && /^(video_url|videoUrl|output_url|outputUrl|video|mp4_url)$/i.test(k) && v.startsWith('https://')) return v;
   for (const v of Object.values(obj)) { const found=findVideo(v,depth+1); if(found) return found; }
   return null;
 }
