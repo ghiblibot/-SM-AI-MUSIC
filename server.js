@@ -101,6 +101,21 @@ const app = http.createServer(async (req, res) => {
     try { const html = fs.readFileSync(path.join(__dirname, 'index.html')); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(html); } catch { return json(res, 500, { error: 'Frontend file missing.' }); }
   }
   if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
+  if (req.method === 'GET' && req.url.startsWith('/api/media/download?')) {
+    try {
+      const params=new URL(req.url,'http://localhost').searchParams;
+      const target=await safeUrl(params.get('url')||'');
+      https.get(target,{headers:{'user-agent':'SM-AI-MUSIC/1.0'}},remote=>{
+        if(remote.statusCode<200||remote.statusCode>=300){remote.resume();return json(res,502,{error:'Media provider download failed.'});}
+        const type=String(remote.headers['content-type']||'application/octet-stream').split(';')[0];
+        if(!type.startsWith('audio/')&&!type.startsWith('video/')){remote.resume();return json(res,415,{error:'Only generated audio/video files can be downloaded.'});}
+        const ext=type==='video/mp4'?'.mp4':type==='audio/mpeg'?'.mp3':'';
+        res.writeHead(200,{'content-type':type,'content-disposition':'attachment; filename="sm-ai-music'+ext+'"','cache-control':'no-store'});
+        remote.pipe(res);
+      }).on('error',()=>{if(!res.headersSent)json(res,502,{error:'Media download could not be completed.'});});
+    } catch(e){return json(res,400,{error:e.message||'Invalid media URL.'});}
+    return;
+  }
   if (req.method === 'GET' && req.url === '/api/video/providers/status') { try { const p=await getVideoProvider(); return json(res,200,{connected:!!p,configured:!!pool&&encryptionKey.length===32&&!!process.env.ADMIN_TOKEN}); } catch { return json(res,503,{error:'Video provider status unavailable.'}); } }
   if (req.method === 'GET' && req.url === '/api/providers/status') {
     try { const p = await getProvider(); return json(res, 200, { connected: !!p, configured: !!pool && encryptionKey.length === 32 && !!process.env.ADMIN_TOKEN, provider: p?.provider || null, model: p?.model || null, persistence: 'encrypted-postgres' }); }
