@@ -1,4 +1,6 @@
 const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
 const https = require('node:https');
 const dns = require('node:dns').promises;
 const { URL } = require('node:url');
@@ -55,7 +57,7 @@ function findAudio(obj, depth = 0) {
   return null;
 }
 const app = http.createServer(async (req, res) => {
-  if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
+  if (req.method === 'GET' && (req.url === '/' || req.url === '/index.html')) {\n    try { const html = fs.readFileSync(path.join(__dirname, 'index.html')); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(html); } catch { return json(res, 500, { error: 'Frontend file missing.' }); }\n  }\n  if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
   if (req.method === 'GET' && req.url === '/api/providers/status') return json(res, 200, { connected: !!provider, provider: provider?.provider || null, model: provider?.model || null, persistence: 'runtime-only' });
   try {
     if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
