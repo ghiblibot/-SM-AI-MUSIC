@@ -44,7 +44,7 @@ async function getProvider() {
   const { rows } = await pool.query('SELECT * FROM provider_config WHERE id=1');
   if (!rows.length) return null;
   const r = rows[0];
-  return { provider: r.provider, base_url: r.base_url, api_key: decryptSecret(r), model: r.model, auth_header: r.auth_header, generation_path: r.generation_path };
+  return { provider: r.provider, base_url: r.base_url, api_key: decryptSecret(r), model: r.model, auth_header: r.auth_header, generation_path: r.generation_path, status_path: r.status_path || '' };
 }
 function request(url, options = {}, body) {
   return new Promise((resolve, reject) => {
@@ -106,10 +106,10 @@ const app = http.createServer(async (req, res) => {
       await request(base.toString(), { method: 'GET', headers });
       if (req.url.endsWith('/connect')) {
         const secret = encryptSecret(body.api_key);
-        await pool.query(`INSERT INTO provider_config (id, provider, base_url, model, auth_header, generation_path, encrypted_key, iv, auth_tag, updated_at)
-          VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,NOW())
-          ON CONFLICT (id) DO UPDATE SET provider=EXCLUDED.provider, base_url=EXCLUDED.base_url, model=EXCLUDED.model, auth_header=EXCLUDED.auth_header, generation_path=EXCLUDED.generation_path, encrypted_key=EXCLUDED.encrypted_key, iv=EXCLUDED.iv, auth_tag=EXCLUDED.auth_tag, updated_at=NOW()`,
-          [body.provider || 'custom', base.toString(), body.model || '', body.auth_header || 'Bearer', endpoint, secret.encrypted, secret.iv, secret.tag]);
+        await pool.query(`INSERT INTO provider_config (id, provider, base_url, model, auth_header, generation_path, status_path, encrypted_key, iv, auth_tag, updated_at)
+          VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8,$9,NOW())
+          ON CONFLICT (id) DO UPDATE SET provider=EXCLUDED.provider, base_url=EXCLUDED.base_url, model=EXCLUDED.model, auth_header=EXCLUDED.auth_header, generation_path=EXCLUDED.generation_path, status_path=EXCLUDED.status_path, encrypted_key=EXCLUDED.encrypted_key, iv=EXCLUDED.iv, auth_tag=EXCLUDED.auth_tag, updated_at=NOW()`,
+          [body.provider || 'custom', base.toString(), body.model || '', body.auth_header || 'Bearer', endpoint, body.status_path || '', secret.encrypted, secret.iv, secret.tag]);
         return json(res, 200, { connected: true, message: 'Provider connected and saved securely.' });
       }
       return json(res, 200, { ok: true, message: 'API host and authentication check passed.' });
@@ -123,10 +123,22 @@ const app = http.createServer(async (req, res) => {
       headers[provider.auth_header === 'x-api-key' ? 'x-api-key' : 'authorization'] = provider.auth_header === 'x-api-key' ? provider.api_key : 'Bearer ' + provider.api_key;
       const payload = { prompt: body.prompt, style: body.style, language: body.language, duration_seconds: body.duration_seconds, lyrics: body.lyrics || '', lyrics_mode: body.lyrics_mode || 'auto', voice: body.voice || 'Male', title: body.title || 'SM AI MUSIC' };
       if (provider.model) payload.model = provider.model;
-      const result = await request(endpoint, { method: 'POST', headers }, JSON.stringify(payload));
-      const audio = findAudio(result);
-      if (!audio) return json(res, 202, { status: 'processing_or_unmapped', message: 'Provider accepted the request, but its audio URL field needs a provider-specific mapping.' });
-      return json(res, 200, { tracks: [{ id: result.id || result.task_id || 'generated', title: result.title || payload.title, audio_url: audio, duration_seconds: body.duration_seconds }] });
+      let result = await request(endpoint, { method: 'POST', headers }, JSON.stringify(payload));
+      let audio = findAudio(result);
+      const taskId = result.id || result.task_id || result.taskId || result.data?.id || result.data?.task_id;
+      if (!audio && provider.status_path && taskId) {
+        const statusUrl = new URL(provider.status_path.replace('{task_id}', encodeURIComponent(taskId)), provider.base_url).toString();
+        await safeUrl(statusUrl);
+        for (let attempt = 0; attempt < 60 && !audio; attempt++) {
+          await new Promise(resolve => setTimeout(resolve, 3000));
+          result = await request(statusUrl, { method: 'GET', headers });
+          audio = findAudio(result);
+          const state = String(result.status || result.data?.status || '').toLowerCase();
+          if (['failed', 'error', 'cancelled', 'canceled'].includes(state)) throw new Error('Provider generation failed: ' + state);
+        }
+      }
+      if (!audio) return json(res, 202, { status: 'processing_or_unmapped', message: 'Provider did not return a playable audio URL. Check its response mapping and status endpoint.' });
+      return json(res, 200, { tracks: [{ id: taskId || 'generated', title: result.title || result.data?.title || payload.title, audio_url: audio, duration_seconds: body.duration_seconds }] });
     }
     return json(res, 404, { error: 'Not found' });
   } catch (e) { return json(res, 400, { error: e.message || 'Request failed.' }); }
@@ -134,7 +146,7 @@ const app = http.createServer(async (req, res) => {
 async function start() {
   if (pool && encryptionKey.length === 32) await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
     id INTEGER PRIMARY KEY CHECK (id=1), provider TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
-    auth_header TEXT NOT NULL, generation_path TEXT NOT NULL, encrypted_key TEXT NOT NULL, iv TEXT NOT NULL,
+    auth_header TEXT NOT NULL, generation_path TEXT NOT NULL, status_path TEXT NOT NULL DEFAULT '', encrypted_key TEXT NOT NULL, iv TEXT NOT NULL,
     auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
   app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
