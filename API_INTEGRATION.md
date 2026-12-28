@@ -66,3 +66,18 @@ Suggested adapter interface:
 ## Current implementation status
 
 The repository frontend includes the Create, My Songs, and Connect API screens. The endpoints above are an integration contract, not a deployed backend. Until a server-side adapter and secure secret store are deployed, the UI will correctly report that connection/generation is unavailable.
+
+## Deployment environment (required before Connect works)
+
+Configure these variables in the Render service environment:
+- `DATABASE_URL`: Neon pooled PostgreSQL connection string for the SM AI MUSIC database.
+- `ENCRYPTION_KEY`: 64-character hex key (32 random bytes) used by AES-256-GCM.
+- `ADMIN_TOKEN`: a long, private admin token. Enter the same value in the Connect API screen.
+
+Provider API keys are encrypted with AES-256-GCM and stored in PostgreSQL. The browser never receives a saved provider key. The backend refuses provider connections until durable storage and admin authentication are configured.
+
+## Provider compatibility
+
+The generic adapter sends a JSON POST body containing `prompt`, `style`, `language`, `duration_seconds`, `lyrics`, `lyrics_mode`, `voice`, `title`, and optional `model`. It accepts common audio URL fields such as `audio_url`, `audioUrl`, `url`, or `download_url`. For asynchronous providers, configure a status path containing `{task_id}`; the server polls it for a playable audio URL.
+
+This is a configurable REST adapter, not a universal translator for every proprietary API. Providers with different payloads, signatures, or response formats need a provider-specific adapter. A valid provider API account and access key are still required.
