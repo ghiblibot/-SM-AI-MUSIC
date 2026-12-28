@@ -31,11 +31,14 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-35 build-tools;35.0.0'
 
-      - name: Install Capacitor
+      - name: Prepare web app and install Capacitor
         run: |
           npm install --no-save @capacitor/core@latest @capacitor/cli@latest @capacitor/android@latest
           mkdir -p www
+          cp index.html www/index.html
 
       - name: Generate Android project
         run: |
