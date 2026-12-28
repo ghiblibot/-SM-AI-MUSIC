@@ -39,7 +39,7 @@ function decryptSecret(row) {
   decipher.setAuthTag(Buffer.from(row.auth_tag, 'base64'));
   return Buffer.concat([decipher.update(Buffer.from(row.encrypted_key, 'base64')), decipher.final()]).toString('utf8');
 }
-async function getProvider() {
+async function getVideoProvider() {\n  if (!pool || encryptionKey.length !== 32) return null;\n  const { rows } = await pool.query('SELECT * FROM video_provider_config WHERE id=1');\n  if (!rows.length) return null;\n  const r=rows[0];\n  return {base_url:r.base_url,api_key:decryptSecret(r),model:r.model,generation_path:r.generation_path,status_path:r.status_path||''};\n}\nasync function getProvider() {
   if (!pool || encryptionKey.length !== 32) return null;
   const { rows } = await pool.query('SELECT * FROM provider_config WHERE id=1');
   if (!rows.length) return null;
@@ -78,7 +78,7 @@ function findAudio(obj, depth = 0) {
   for (const v of Object.values(obj)) { const found = findAudio(v, depth + 1); if (found) return found; }
   return null;
 }
-function authorized(req) {
+function findVideo(obj, depth = 0) {\n  if (!obj || typeof obj !== 'object' || depth > 7) return null;\n  for (const [k,v] of Object.entries(obj)) if (typeof v==='string' && /^(video_url|videoUrl|output_url|outputUrl|video|mp4_url)$/i.test(k) && /^https:\\/\\//i.test(v)) return v;\n  for (const v of Object.values(obj)) { const found=findVideo(v,depth+1); if(found) return found; }\n  return null;\n}\nfunction authorized(req) {
   const supplied = req.headers['x-admin-token'] || '';
   const expected = process.env.ADMIN_TOKEN || '';
   return !!expected && supplied.length === expected.length && crypto.timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
@@ -88,13 +88,57 @@ const app = http.createServer(async (req, res) => {
     try { const html = fs.readFileSync(path.join(__dirname, 'index.html')); res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); return res.end(html); } catch { return json(res, 500, { error: 'Frontend file missing.' }); }
   }
   if (req.method === 'GET' && req.url === '/healthz') return json(res, 200, { ok: true, app: 'SM AI MUSIC API' });
-  if (req.method === 'GET' && req.url === '/api/providers/status') {
+  if (req.method === 'GET' && req.url === '/api/video/providers/status') { try { const p=await getVideoProvider(); return json(res,200,{connected:!!p,configured:!!pool&&encryptionKey.length===32&&!!process.env.ADMIN_TOKEN}); } catch { return json(res,503,{error:'Video provider status unavailable.'}); } }\n  if (req.method === 'GET' && req.url === '/api/providers/status') {
     try { const p = await getProvider(); return json(res, 200, { connected: !!p, configured: !!pool && encryptionKey.length === 32 && !!process.env.ADMIN_TOKEN, provider: p?.provider || null, model: p?.model || null, persistence: 'encrypted-postgres' }); }
     catch { return json(res, 503, { error: 'Provider status unavailable.' }); }
   }
   try {
     if (req.method !== 'POST') return json(res, 404, { error: 'Not found' });
     const body = await readBody(req);
+    if (req.url === '/api/video/providers/test' || req.url === '/api/video/providers/connect') {
+      if (!pool || encryptionKey.length !== 32) return json(res,503,{error:'Secure storage is not configured yet.'});
+      if (!authorized(req)) return json(res,401,{error:'Admin token is missing or incorrect.'});
+      if (!body.api_key || !body.base_url) return json(res,400,{error:'Video API URL and key are required.'});
+      const base=await safeUrl(body.base_url);
+      const endpoint=body.generation_path||'/';
+      await safeUrl(new URL(endpoint,base).toString());
+      const headers={accept:'application/json',authorization:'Bearer '+body.api_key};
+      await request(base.toString(),{method:'GET',headers});
+      if(req.url.endsWith('/connect')) {
+        const secret=encryptSecret(body.api_key);
+        await pool.query(`INSERT INTO video_provider_config (id,base_url,model,generation_path,status_path,encrypted_key,iv,auth_tag,updated_at)
+          VALUES (1,$1,$2,$3,$4,$5,$6,$7,NOW())
+          ON CONFLICT (id) DO UPDATE SET base_url=EXCLUDED.base_url,model=EXCLUDED.model,generation_path=EXCLUDED.generation_path,status_path=EXCLUDED.status_path,encrypted_key=EXCLUDED.encrypted_key,iv=EXCLUDED.iv,auth_tag=EXCLUDED.auth_tag,updated_at=NOW()`,
+          [base.toString(),body.model||'',endpoint,body.status_path||'',secret.encrypted,secret.iv,secret.tag]);
+        return json(res,200,{connected:true,message:'Video API connected and saved securely.'});
+      }
+      return json(res,200,{ok:true,message:'Video API host and authentication check passed.'});
+    }
+    if (req.url === '/api/video/generate') {
+      const provider=await getVideoProvider();
+      if(!provider) return json(res,409,{error:'Connect a compatible video-generation API first.'});
+      const endpoint=new URL(provider.generation_path,provider.base_url).toString();
+      await safeUrl(endpoint);
+      const headers={'content-type':'application/json',accept:'application/json',authorization:'Bearer '+provider.api_key};
+      const payload={prompt:body.prompt,lyrics:body.lyrics||'',lyrics_mode:body.lyrics_mode||'auto',style:body.style,language:body.language,title:body.title,audio_url:body.audio_url,duration_seconds:body.duration_seconds};
+      if(provider.model) payload.model=provider.model;
+      let result=await request(endpoint,{method:'POST',headers},JSON.stringify(payload));
+      let video=findVideo(result);
+      const taskId=result.id||result.task_id||result.taskId||result.data?.id||result.data?.task_id;
+      if(!video&&provider.status_path&&taskId) {
+        const statusUrl=new URL(provider.status_path.replace('{task_id}',encodeURIComponent(taskId)),provider.base_url).toString();
+        await safeUrl(statusUrl);
+        for(let attempt=0;attempt<60&&!video;attempt++) {
+          await new Promise(resolve=>setTimeout(resolve,3000));
+          result=await request(statusUrl,{method:'GET',headers});
+          video=findVideo(result);
+          const state=String(result.status||result.data?.status||'').toLowerCase();
+          if(['failed','error','cancelled','canceled'].includes(state)) throw new Error('Video generation failed: '+state);
+        }
+      }
+      if(!video) return json(res,202,{status:'processing_or_unmapped',message:'Video provider did not return a video URL. Check response mapping and task status path.'});
+      return json(res,200,{video:{video_url:video,title:body.title||'SM AI MUSIC video'}});
+    }
     if (req.url === '/api/providers/test' || req.url === '/api/providers/connect') {
       if (!pool || encryptionKey.length !== 32) return json(res, 503, { error: 'Secure storage is not configured yet. Complete the server environment setup first.' });
       if (!authorized(req)) return json(res, 401, { error: 'Admin token is missing or incorrect.' });
@@ -144,11 +188,11 @@ const app = http.createServer(async (req, res) => {
   } catch (e) { return json(res, 400, { error: e.message || 'Request failed.' }); }
 });
 async function start() {
-  if (pool && encryptionKey.length === 32) await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
+  if (pool && encryptionKey.length === 32) {\n    await pool.query(`CREATE TABLE IF NOT EXISTS video_provider_config (id INTEGER PRIMARY KEY CHECK (id=1), base_url TEXT NOT NULL, model TEXT NOT NULL, generation_path TEXT NOT NULL, status_path TEXT NOT NULL DEFAULT '', encrypted_key TEXT NOT NULL, iv TEXT NOT NULL, auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW())`);\n    await pool.query(`CREATE TABLE IF NOT EXISTS provider_config (
     id INTEGER PRIMARY KEY CHECK (id=1), provider TEXT NOT NULL, base_url TEXT NOT NULL, model TEXT NOT NULL,
     auth_header TEXT NOT NULL, generation_path TEXT NOT NULL, status_path TEXT NOT NULL DEFAULT '', encrypted_key TEXT NOT NULL, iv TEXT NOT NULL,
     auth_tag TEXT NOT NULL, updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
   )`);
-  app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
+  }\n  app.listen(PORT, () => console.log('SM AI MUSIC API listening on ' + PORT));
 }
 start().catch(e => { console.error('Startup failed:', e.message); process.exit(1); });
